@@ -12,6 +12,7 @@ python3 -m PyInstaller --noconfirm --clean --name Cinder \
   --add-data "$ROOT/public/sprites:public/sprites" \
   --add-data "$ROOT/public/art:public/art" \
   --add-data "$ROOT/cinder_pygame/fonts:cinder_pygame/fonts" \
+  --add-data "$ROOT/cinder_pygame/levels:cinder_pygame/levels" \
   --collect-all pygame \
   "$ROOT/cinder_pygame/__main__.py"
 

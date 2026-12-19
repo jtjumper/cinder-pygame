@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
-import random
+import sys
 from pathlib import Path
 
 import pygame
 
 from cinder_pygame import audio
+from cinder_pygame.editor import EditorFrame
 from cinder_pygame.frame import App, Frame
-from cinder_pygame.sim import create_game, advance, death_line, step
+from cinder_pygame.levels import Level, list_levels
+from cinder_pygame.sim import advance, create_game, death_line, step
 from cinder_pygame.view import INK, CREAM, CREAM_DIM, ORANGE, Art, cover_blit, draw_card, draw_hud, draw_world
 
 SAVE = Path.home() / ".cinder-best.json"
@@ -55,6 +57,7 @@ class MenuFrame(Frame):
         self.best = best
         self.art: Art | None = None
         self.start_rect = pygame.Rect(0, 0, 0, 0)
+        self.edit_rect = pygame.Rect(0, 0, 0, 0)
 
     def enter(self, app: App) -> None:
         super().enter(app)
@@ -65,8 +68,12 @@ class MenuFrame(Frame):
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.start_rect.collidepoint(event.pos):
                 self.app.set_frame(PlayFrame(self.best))
+            elif self.edit_rect.collidepoint(event.pos):
+                self.app.set_frame(EditorFrame(self.best))
         elif event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_SPACE):
             self.app.set_frame(PlayFrame(self.best))
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_e:
+            self.app.set_frame(EditorFrame(self.best))
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_m:
             audio.muted = not audio.muted
 
@@ -99,33 +106,41 @@ class MenuFrame(Frame):
         y += head.get_height() + 4
         kicker = art.tag.render("EAT THE WALL", True, ORANGE)
         screen.blit(kicker, (x, y))
-        y += 48
+        y += 44
         lines = [
             "An orange cat gets health by eating cement.",
             "Rebar does not care about your teeth.",
             "Hecklers, sunlight, potatoes, and spiders.",
             "",
+            "Levels are text. ******** is cement.",
             "WASD or arrows. Hold into pale",
             "cement to chew. Eat the quota,",
             "then stand on the hatch.",
             "",
             f"Best {self.best['score']}    floor {self.best['floor']}",
-            "Enter to start.  M mute.  Esc pause.",
+            "Enter starts.  E edits.  M mutes.",
         ]
         for line in lines:
             text = art.small.render(line, True, CREAM if line else CREAM_DIM)
             screen.blit(text, (x, y))
-            y += 26 if line else 12
-        self.start_rect = pygame.Rect(x, y + 18, panel.w - 56, 48)
+            y += 24 if line else 10
+        self.start_rect = pygame.Rect(x, y + 16, panel.w - 56, 48)
         pygame.draw.rect(screen, ORANGE, self.start_rect, border_radius=24)
         label = art.hud.render("Start", True, INK)
         screen.blit(label, label.get_rect(center=self.start_rect.center))
+        self.edit_rect = pygame.Rect(x, self.start_rect.bottom + 10, panel.w - 56, 48)
+        pygame.draw.rect(screen, INK, self.edit_rect, border_radius=24)
+        pygame.draw.rect(screen, CREAM_DIM, self.edit_rect, 1, border_radius=24)
+        edit = art.hud.render("Edit levels", True, CREAM)
+        screen.blit(edit, edit.get_rect(center=self.edit_rect.center))
 
 
 class PlayFrame(Frame):
-    def __init__(self, best: dict, seed: int | None = None):
+    def __init__(self, best: dict, level: Level | None = None, campaign: bool = True, floor: int = 1):
         self.best = best
-        self.seed = seed if seed is not None else random.randrange(0x7FFFFFFF)
+        self.level = level
+        self.campaign = campaign
+        self.floor = floor
         self.sim = None
         self.paused = False
         self.art: Art | None = None
@@ -135,49 +150,93 @@ class PlayFrame(Frame):
         if self.art is None:
             self.art = Art()
         if self.sim is None:
-            self.sim = create_game(self.seed)
+            self.level_count = len(list_levels())
+            if self.campaign:
+                self.sim = create_game()
+            else:
+                self.sim = create_game(level=self.level, floor=self.floor)
+
+    def _buttons(self) -> list[str]:
+        sim = self.sim
+        if sim is None:
+            return []
+        if self.paused and sim.status == "play":
+            return ["Resume", "Editor"] if not self.campaign else ["Resume"]
+        if sim.status == "dead":
+            return ["Retry", "Editor"] if not self.campaign else ["Try again", "Menu"]
+        if sim.status == "clear":
+            if not self.campaign:
+                return ["Retry", "Editor"]
+            if sim.floor >= self.level_count:
+                return ["Finish", "Menu"]
+            return ["Deeper", "Menu"]
+        if sim.status == "won":
+            return ["Menu"]
+        return []
+
+    def _primary(self) -> None:
+        sim = self.sim
+        if self.paused and sim.status == "play":
+            self.paused = False
+            return
+        if not self.campaign and sim.status in ("dead", "clear"):
+            self.app.set_frame(PlayFrame(self.best, level=self.level, campaign=False, floor=self.floor))
+            return
+        if sim.status == "dead":
+            self.app.set_frame(PlayFrame(self.best))
+            return
+        if sim.status == "clear":
+            advance(sim)
+            self.paused = False
+            return
+        if sim.status == "won":
+            self._menu()
+
+    def _secondary(self) -> None:
+        if not self.campaign:
+            self._editor()
+            return
+        self._menu()
+
+    def _menu(self) -> None:
+        self.app.set_frame(MenuFrame(self.best))
+
+    def _editor(self) -> None:
+        index = max(0, self.floor - 1)
+        self.app.set_frame(EditorFrame(self.best, index=index, resume=self.level))
 
     def on_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self.app:
-            if self.sim.status == "dead":
-                rects = card_button_rects(self.app.screen, 2)
-                if rects[0].collidepoint(event.pos):
-                    self.app.set_frame(PlayFrame(self.best))
-                elif rects[1].collidepoint(event.pos):
-                    self.app.set_frame(MenuFrame(self.best))
-            elif self.sim.status == "clear":
-                rects = card_button_rects(self.app.screen, 2)
-                if rects[0].collidepoint(event.pos):
-                    advance(self.sim)
-                    self.paused = False
-                elif rects[1].collidepoint(event.pos):
-                    self.app.set_frame(MenuFrame(self.best))
-            elif self.paused:
-                rects = card_button_rects(self.app.screen, 1)
-                if rects[0].collidepoint(event.pos):
-                    self.paused = False
+            buttons = self._buttons()
+            if not buttons:
+                return
+            rects = card_button_rects(self.app.screen, len(buttons))
+            if rects[0].collidepoint(event.pos):
+                self._primary()
+            elif len(rects) > 1 and rects[1].collidepoint(event.pos):
+                self._secondary()
             return
         if event.type != pygame.KEYDOWN:
             return
         if event.key == pygame.K_m:
             audio.muted = not audio.muted
             return
-        if event.key == pygame.K_ESCAPE and self.sim.status == "play":
+        if not self.campaign and event.key == pygame.K_BACKSPACE:
+            self._editor()
+            return
+        sim = self.sim
+        if event.key == pygame.K_ESCAPE and sim.status == "play":
             self.paused = not self.paused
             return
-        if self.sim.status == "dead":
-            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                self.app.set_frame(PlayFrame(self.best))
-            elif event.key == pygame.K_ESCAPE:
-                self.app.set_frame(MenuFrame(self.best))
-        elif self.sim.status == "clear":
-            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                advance(self.sim)
-                self.paused = False
-            elif event.key == pygame.K_ESCAPE:
-                self.app.set_frame(MenuFrame(self.best))
-        elif self.paused and event.key in (pygame.K_RETURN, pygame.K_SPACE):
-            self.paused = False
+        if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+            if self._buttons():
+                self._primary()
+            return
+        if event.key == pygame.K_ESCAPE and self._buttons():
+            if len(self._buttons()) > 1:
+                self._secondary()
+            else:
+                self._primary()
 
     def update(self, dt: float) -> None:
         sim = self.sim
@@ -192,7 +251,7 @@ class PlayFrame(Frame):
         step(sim, x, y, dt)
         for name in sim.events:
             audio.play(name)
-        if sim.status in ("dead", "clear"):
+        if self.campaign and sim.status in ("dead", "clear"):
             self.best = write_best(sim.score, sim.floor)
 
     def draw(self, screen: pygame.Surface) -> None:
@@ -202,8 +261,10 @@ class PlayFrame(Frame):
         draw_world(screen, art, sim, view, 1 / 60)
         pygame.draw.rect(screen, INK, pygame.Rect(0, 0, screen.get_width(), HUD))
         draw_hud(screen, art, sim)
+        buttons = self._buttons()
         if self.paused and sim.status == "play":
-            draw_card(screen, art, "PAUSED", "Hold still.", "Esc or Enter to keep chewing.", ["Resume"])
+            body = "Backspace returns to the editor." if not self.campaign else "Esc or Enter to keep chewing."
+            draw_card(screen, art, "PAUSED", "Hold still.", body, buttons)
         elif sim.status == "dead":
             draw_card(
                 screen,
@@ -211,23 +272,47 @@ class PlayFrame(Frame):
                 "OUT OF HEALTH",
                 death_line(sim.death),
                 f"Floor {sim.floor} · score {sim.score}. Cement was the only meal that put you back together.",
-                ["Try again", "Menu"],
+                buttons,
             )
         elif sim.status == "clear":
+            if self.campaign and sim.floor >= self.level_count:
+                body = "That was the last floor. The hatch opens onto daylight."
+            elif self.campaign:
+                body = "The hatch opens onto a worse basement. Health and score come with you."
+            else:
+                body = "Quota met. The hatch works."
+            draw_card(screen, art, f"FLOOR {sim.floor} CLEAR", f"+{sim.floor_bonus}", body, buttons)
+        elif sim.status == "won":
             draw_card(
                 screen,
                 art,
-                f"FLOOR {sim.floor} CLEAR",
-                f"+{sim.floor_bonus}",
-                "The hatch opens onto a worse basement. Health and score come with you.",
-                ["Deeper", "Menu"],
+                "BASEMENT CLEARED",
+                str(sim.score),
+                "Every floor is chewed through. Edit the text maps if you want a longer basement.",
+                buttons,
             )
+
+
+def _play_test(app: App, best: dict, level: Level, floor: int) -> None:
+    app.set_frame(PlayFrame(best, level=level, campaign=False, floor=floor))
+
+
+def _editor_menu(app: App, best: dict) -> None:
+    app.set_frame(MenuFrame(best))
+
+
+EditorFrame.on_test = _play_test
+EditorFrame.on_menu = _editor_menu
 
 
 def main() -> None:
     audio.init()
     app = App((WIDTH, HEIGHT), "CINDER")
-    app.set_frame(MenuFrame(read_best()))
+    best = read_best()
+    if "--edit" in sys.argv[1:]:
+        app.set_frame(EditorFrame(best))
+    else:
+        app.set_frame(MenuFrame(best))
     app.run()
 
 

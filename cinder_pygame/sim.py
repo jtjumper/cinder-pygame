@@ -6,6 +6,8 @@ import math
 import random
 from dataclasses import dataclass, field
 
+from cinder_pygame.levels import SPAWN_OF, TILE_OF, Level, blank_level, list_levels
+
 TILE = 40
 COLS = 24
 ROWS = 16
@@ -49,32 +51,6 @@ DEATHS = {
 
 def death_line(code: str) -> str:
     return DEATHS.get(code, "The basement won.")
-
-
-def _u32(n: int) -> int:
-    return n & 0xFFFFFFFF
-
-
-def _i32(n: int) -> int:
-    n &= 0xFFFFFFFF
-    return n - 0x100000000 if n & 0x80000000 else n
-
-
-def _imul(a: int, b: int) -> int:
-    return _i32(_i32(a) * _i32(b))
-
-
-def mulberry32(seed: int):
-    a = _i32(seed)
-
-    def rng() -> float:
-        nonlocal a
-        a = _i32(a + 0x6D2B79F5)
-        t = _imul(a ^ (_u32(a) >> 15), 1 | a)
-        t = _i32((t + _imul(_i32(_u32(t) ^ (_u32(t) >> 7)), 61 | t)) ^ t)
-        return (_u32(t) ^ (_u32(t) >> 14)) / 4294967296
-
-    return rng
 
 
 def sign(v: float) -> int:
@@ -193,12 +169,6 @@ def get_tile(state: GameState, tx: int, ty: int) -> int:
     if tx < 0 or ty < 0 or tx >= state.cols or ty >= state.rows:
         return REBAR
     return state.tiles[ty * state.cols + tx]
-
-
-def _set_tile(tiles: list[int], tx: int, ty: int, tile: int) -> None:
-    if tx <= 0 or ty <= 0 or tx >= COLS - 1 or ty >= ROWS - 1:
-        return
-    tiles[ty * COLS + tx] = tile
 
 
 def _circle_rect(cx, cy, r, rx, ry, rw, rh) -> bool:
@@ -541,124 +511,82 @@ def _blank_enemy(kind: str, x: float, y: float, r: float) -> Enemy:
     return Enemy(kind, x, y, r, anim=random.random() * 4, home_x=x, home_y=y)
 
 
-def _rooms_overlap(a, b, pad: int) -> bool:
-    return a["x"] < b["x"] + b["w"] + pad and a["x"] + a["w"] + pad > b["x"] and a["y"] < b["y"] + b["h"] + pad and a["y"] + a["h"] + pad > b["y"]
+_SPAWN_R = {"potato": 22, "heckler": 10, "spider": 9, "sun": 22}
+_NAME_TILE = {"floor": FLOOR, "cement": CEMENT, "rebar": REBAR, "hatch": HATCH, "sun": SUN}
 
 
-def _carve_room(tiles, room) -> None:
-    for y in range(room["y"], room["y"] + room["h"]):
-        for x in range(room["x"], room["x"] + room["w"]):
-            _set_tile(tiles, x, y, FLOOR)
+def _tile_at(tiles: list[int], cols: int, rows: int, tx: int, ty: int) -> int:
+    if tx < 0 or ty < 0 or tx >= cols or ty >= rows:
+        return REBAR
+    return tiles[ty * cols + tx]
 
 
-def _carve_corridor(tiles, x0, y0, x1, y1) -> None:
-    def step(a, b):
-        return 1 if a < b else -1 if a > b else 0
-
-    def stamp(x, y):
-        for dy in (0, 1):
-            for dx in (0, 1):
-                _set_tile(tiles, x + dx, y + dy, FLOOR)
-
-    x, y = x0, y0
-    stamp(x, y)
-    sx = step(x0, x1)
-    while x != x1:
-        x += sx
-        stamp(x, y)
-    sy = step(y0, y1)
-    while y != y1:
-        y += sy
-        stamp(x, y)
-
-
-def _shuffle(items, rng) -> None:
-    for i in range(len(items) - 1, 0, -1):
-        j = math.floor(rng() * (i + 1))
-        items[i], items[j] = items[j], items[i]
+def _spawn_enemy(tiles: list[int], cols: int, rows: int, floor: int, kind: str, tx: int, ty: int, index: int) -> Enemy:
+    enemy = _blank_enemy(kind, (tx + 0.5) * TILE, (ty + 0.5) * TILE, _SPAWN_R[kind])
+    if kind == "potato":
+        speed = 96 + min(50, floor * 6)
+        enemy.vx, enemy.vy = ((speed, 0), (0, speed), (-speed, 0), (0, -speed))[index % 4]
+    elif kind == "spider":
+        speed = 54
+        north = tile_solid(_tile_at(tiles, cols, rows, tx, ty - 1))
+        south = tile_solid(_tile_at(tiles, cols, rows, tx, ty + 1))
+        if north or south:
+            enemy.vx = speed if index % 2 == 0 else -speed
+        else:
+            enemy.vy = speed if index % 2 == 0 else -speed
+    elif kind == "sun":
+        ang = (index + 1) * (math.pi / 3)
+        speed = 32 + floor * 2
+        enemy.vx = math.cos(ang) * speed
+        enemy.vy = math.sin(ang) * speed
+    return enemy
 
 
-def build_level(state: GameState) -> None:
-    rng = mulberry32(_u32(state.seed + state.floor * 9973))
-    tiles = [CEMENT] * (COLS * ROWS)
-    for x in range(COLS):
-        tiles[x] = REBAR
-        tiles[(ROWS - 1) * COLS + x] = REBAR
-    for y in range(ROWS):
-        tiles[y * COLS] = REBAR
-        tiles[y * COLS + COLS - 1] = REBAR
-
-    rooms = [{"x": 2, "y": 2, "w": 8, "h": 7, "cx": 6, "cy": 5}]
-    want = 4 + min(2, state.floor // 2)
-    guard = 0
-    while len(rooms) < want and guard < 80:
-        guard += 1
-        w = 5 + math.floor(rng() * 3)
-        h = 5 + math.floor(rng() * 2)
-        x = 1 + math.floor(rng() * (COLS - w - 2))
-        y = 1 + math.floor(rng() * (ROWS - h - 2))
-        room = {"x": x, "y": y, "w": w, "h": h, "cx": x + (w >> 1), "cy": y + (h >> 1)}
-        if any(_rooms_overlap(room, other, 2) for other in rooms):
-            continue
-        rooms.append(room)
-    if len(rooms) < 2:
-        rooms.append({"x": 15, "y": 8, "w": 7, "h": 6, "cx": 18, "cy": 11})
-
-    start = rooms[0]
-    rest = sorted(rooms[1:], key=lambda r: (r["cx"], r["cy"]))
-    ordered = [start, *rest]
-    for room in ordered:
-        _carve_room(tiles, room)
-    for i in range(len(ordered) - 1):
-        _carve_corridor(tiles, ordered[i]["cx"], ordered[i]["cy"], ordered[i + 1]["cx"], ordered[i + 1]["cy"])
-
-    for room in ordered[1:]:
-        if rng() < 0.75:
-            tx = room["x"] + 1 + math.floor(rng() * max(1, room["w"] - 2))
-            ty = room["y"] + 1 + math.floor(rng() * max(1, room["h"] - 2))
-            if tiles[ty * COLS + tx] == FLOOR and (tx != room["cx"] or ty != room["cy"]):
-                tiles[ty * COLS + tx] = CEMENT
-
-    ribs = 6 + min(6, state.floor)
-    for _ in range(ribs):
-        x = 2 + math.floor(rng() * (COLS - 4))
-        y = 2 + math.floor(rng() * (ROWS - 4))
-        horiz = rng() < 0.5
-        length = 4 + math.floor(rng() * 4)
-        for k in range(length):
-            tx = x + (k if horiz else 0)
-            ty = y + (0 if horiz else k)
-            if tx <= 0 or ty <= 0 or tx >= COLS - 1 or ty >= ROWS - 1:
+def apply_level(state: GameState, level: Level) -> None:
+    """Load a character map. Health and score are kept."""
+    rows = level.rows
+    cols = level.cols
+    if rows == 0 or cols == 0:
+        raise ValueError("level is empty")
+    tiles: list[int] = []
+    spawns: list[tuple[str, int, int]] = []
+    player: tuple[int, int] | None = None
+    for ty, row in enumerate(level.grid):
+        for tx, ch in enumerate(row):
+            spawn = SPAWN_OF.get(ch)
+            if spawn == "player":
+                if player is None:
+                    player = (tx, ty)
+                tiles.append(FLOOR)
+            elif spawn:
+                spawns.append((spawn, tx, ty))
+                tiles.append(FLOOR)
+            else:
+                tiles.append(_NAME_TILE[TILE_OF.get(ch, "floor")])
+    if player is None:
+        for ty in range(rows):
+            for tx in range(cols):
+                if not tile_solid(tiles[ty * cols + tx]):
+                    player = (tx, ty)
+                    break
+            if player is not None:
                 break
-            if tiles[ty * COLS + tx] == CEMENT:
-                tiles[ty * COLS + tx] = REBAR
-
-    end = ordered[-1]
-    sun_count = 1 + min(4, state.floor // 2)
-    placed = 0
-    tries = 0
-    while placed < sun_count and tries < 80:
-        tries += 1
-        tx = 2 + math.floor(rng() * (COLS - 4))
-        ty = 2 + math.floor(rng() * (ROWS - 4))
-        if tiles[ty * COLS + tx] != FLOOR:
-            continue
-        if math.hypot(tx - start["cx"], ty - start["cy"]) < 7:
-            continue
-        tiles[ty * COLS + tx] = SUN
-        placed += 1
-    tiles[end["cy"] * COLS + end["cx"]] = HATCH
-    tiles[(start["cy"] + 2) * COLS + (start["x"] + 2)] = CEMENT
-    tiles[(start["cy"] - 1) * COLS + (start["x"] + start["w"] - 3)] = CEMENT
-
+    if player is None:
+        player = (0, 0)
+    cement = sum(1 for tile in tiles if tile == CEMENT)
+    if level.quota is None:
+        quota = cement
+    else:
+        quota = max(0, min(level.quota, cement))
     state.tiles = tiles
-    state.cols = COLS
-    state.rows = ROWS
-    state.quota = 6 + state.floor * 2
+    state.cols = cols
+    state.rows = rows
+    state.quota = quota
     state.eaten = 0
+    px, py = player
     p = state.player
-    p.x = (start["cx"] + 0.5) * TILE
-    p.y = (start["cy"] + 0.5) * TILE
+    p.x = (px + 0.5) * TILE
+    p.y = (py + 0.5) * TILE
     p.vx = 0
     p.vy = 0
     p.facing = DOWN
@@ -671,89 +599,12 @@ def build_level(state: GameState) -> None:
     p.flash = 0
     p.spawn_grace = 1.6
     p.sun_tick = 0.2
-
-    roomy = []
-    spider_spots = []
-    hatch_x, hatch_y = end["cx"], end["cy"]
-    for ty in range(1, ROWS - 1):
-        for tx in range(1, COLS - 1):
-            tile = tiles[ty * COLS + tx]
-            if tile not in (FLOOR, SUN):
-                continue
-            if tx == hatch_x and ty == hatch_y:
-                continue
-            if math.hypot(tx - start["cx"], ty - start["cy"]) < 7:
-                continue
-            ortho = 0
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                if tile_solid(tiles[(ty + dy) * COLS + (tx + dx)]):
-                    ortho += 1
-            if ortho == 0:
-                roomy.append((tx, ty))
-            if ortho > 0:
-                spider_spots.append((tx, ty))
-    _shuffle(roomy, rng)
-    _shuffle(spider_spots, rng)
-
+    p.hint_cool = 0
+    counts = {"potato": 0, "spider": 0, "sun": 0, "heckler": 0}
     enemies = []
-    cursor = 0
-
-    def take_roomy():
-        nonlocal cursor
-        if cursor < len(roomy):
-            spot = roomy[cursor]
-            cursor += 1
-            return spot
-        cursor += 1
-        if not spider_spots:
-            return None
-        return spider_spots[cursor % len(spider_spots)]
-
-    n_potato = min(1 + state.floor, 5)
-    n_heckler = min(state.floor, 4)
-    n_spider = min(state.floor, 4)
-    n_sun = min(1 + (state.floor - 1) // 2, 3)
-    speed = 96 + min(50, state.floor * 6)
-
-    for _ in range(n_potato):
-        spot = take_roomy()
-        if not spot:
-            break
-        e = _blank_enemy("potato", (spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE, 22)
-        d = ((speed, 0), (-speed, 0), (0, speed), (0, -speed))[math.floor(rng() * 4)]
-        e.vx, e.vy = d
-        enemies.append(e)
-    for i in range(n_heckler):
-        spot = spider_spots[i] if i < len(spider_spots) else (roomy[i] if i < len(roomy) else None)
-        if not spot:
-            break
-        enemies.append(_blank_enemy("heckler", (spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE, 10))
-    for i in range(n_spider):
-        idx = len(spider_spots) - 1 - i
-        if idx < 0:
-            break
-        spot = spider_spots[idx]
-        e = _blank_enemy("spider", (spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE, 9)
-        north = tile_solid(tiles[(spot[1] - 1) * COLS + spot[0]])
-        south = tile_solid(tiles[(spot[1] + 1) * COLS + spot[0]])
-        sp = 54
-        if north or south:
-            e.vx = -sp if rng() < 0.5 else sp
-        else:
-            e.vy = -sp if rng() < 0.5 else sp
-        enemies.append(e)
-    for i in range(n_sun):
-        idx = len(roomy) - 1 - i
-        if idx < 0:
-            break
-        spot = roomy[idx]
-        e = _blank_enemy("sun", (spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE, 22)
-        ang = rng() * math.pi * 2
-        sp = 32 + state.floor * 2
-        e.vx = math.cos(ang) * sp
-        e.vy = math.sin(ang) * sp
-        enemies.append(e)
-
+    for kind, tx, ty in spawns:
+        enemies.append(_spawn_enemy(tiles, cols, rows, state.floor, kind, tx, ty, counts[kind]))
+        counts[kind] += 1
     state.enemies = enemies
     state.particles = []
     state.floats = []
@@ -762,17 +613,29 @@ def build_level(state: GameState) -> None:
     state.status = "play"
     state.death = ""
     state.floor_bonus = 0
+    state.shake = 0
+    state.hit_stop = 0
+    state.clink_cool = 0
 
 
-def create_game(seed: int) -> GameState:
-    state = GameState(seed=seed, tiles=[FLOOR] * (COLS * ROWS))
-    build_level(state)
+def create_game(seed: int = 0, level: Level | None = None, floor: int = 1) -> GameState:
+    state = GameState(seed=seed)
+    if level is None:
+        levels = list_levels()
+        level = levels[0] if levels else blank_level()
+        floor = 1
+    state.floor = max(1, floor)
+    apply_level(state, level)
     return state
 
 
 def advance(state: GameState) -> None:
+    levels = list_levels()
+    if state.floor >= len(levels):
+        state.status = "won"
+        return
     state.floor += 1
-    build_level(state)
+    apply_level(state, levels[state.floor - 1])
 
 
 def update_camera(state: GameState, view_w: float, view_h: float, dt: float) -> None:
