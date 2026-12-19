@@ -5,6 +5,7 @@ from __future__ import annotations
 import pygame
 
 from cinder_pygame.frame import Frame
+from cinder_pygame.generate import generate_level
 from cinder_pygame.levels import (
     BRUSHES,
     Level,
@@ -177,6 +178,9 @@ class EditorFrame(Frame):
         if event.key == pygame.K_n:
             self._new()
             return
+        if event.key == pygame.K_r and not ctrl:
+            self._randomize()
+            return
         if event.key == pygame.K_t:
             self._test()
             return
@@ -209,6 +213,10 @@ class EditorFrame(Frame):
             self._test()
         elif name == "new":
             self._new()
+        elif name == "random":
+            self._randomize()
+        elif name == "menu":
+            self._leave()
         elif name == "w-":
             self._resize(0, -1)
         elif name == "w+":
@@ -375,6 +383,17 @@ class EditorFrame(Frame):
             return
         launch(self.app, self.best, self.level, self.index + 1)
 
+    def _randomize(self) -> None:
+        floor = self.index + 1
+        rolled = generate_level(floor)
+        self._snapshot()
+        self.level.grid = rolled.grid
+        self.level.quota = rolled.quota
+        self.dirty = True
+        self.cursor = [1, 1]
+        self._clamp_cursor()
+        self._toast(f"Randomized floor {floor}")
+
     def _leave(self) -> None:
         if self.dirty:
             self._save()
@@ -404,6 +423,9 @@ class EditorFrame(Frame):
         y += 12
         self._pair(y, "W", "w-", "w+")
         self._pair(y + 34, "H", "h-", "h+")
+        y += 34 + 34 + 10
+        self.hits.append(("random", pygame.Rect(10, y, PALETTE_W - 20, 32)))
+        self.hits.append(("menu", pygame.Rect(10, y + 38, PALETTE_W - 20, 32)))
         self.hits.append(("prev", pygame.Rect(12, 12, 36, 32)))
         name = self.level.path.name if self.level.path else "untitled.txt"
         if self.dirty:
@@ -453,7 +475,7 @@ class EditorFrame(Frame):
         self._draw_palette(screen)
         self._draw_grid(screen)
         help_1 = "Click paints    Right erases    Wheel picks    Middle samples    1–0 or the character"
-        help_2 = "Arrows move    Shift-arrows paint    Ctrl+S save    Ctrl+Z undo    [ ] level    T test    N new    Esc menu"
+        help_2 = "Arrows move    Shift paints    Ctrl+S save    Ctrl+Z undo    [ ] level    R random    T test    Esc menu"
         toast = self.toast if self.toast_t > 0 else help_1
         color = ORANGE if self.toast_t > 0 else CREAM
         line = art.small.render(toast, True, color)
@@ -465,13 +487,13 @@ class EditorFrame(Frame):
 
     def _draw_top(self, screen: pygame.Surface) -> None:
         art = self.art
-        self._pill(screen, "prev", "◀", False)
+        self._arrow(screen, "prev", -1)
         name = self.level.path.name if self.level.path else "untitled.txt"
         if self.dirty:
             name += "  ·"
         label = art.hud.render(name, True, ORANGE if self.dirty else CREAM)
         screen.blit(label, (56, 18))
-        self._pill(screen, "next", "▶", False)
+        self._arrow(screen, "next", 1)
         cement = cement_count(self.level)
         need = effective_quota(self.level)
         if self.level.quota is None:
@@ -484,7 +506,7 @@ class EditorFrame(Frame):
         auto = self._rect("auto")
         if auto is not None:
             screen.blit(q, (auto.right + 12, 18))
-        self._pill(screen, "quota-", "−", False)
+        self._pill(screen, "quota-", "-", False)
         self._pill(screen, "quota+", "+", False)
         self._pill(screen, "auto", "Auto", self.level.quota is None)
         self._pill(screen, "undo", "Undo", False)
@@ -515,7 +537,9 @@ class EditorFrame(Frame):
             label = art.small.render(caption, True, CREAM_DIM)
             screen.blit(label, label.get_rect(midleft=(rect.x, rect.centery)))
         for bid in ("w-", "w+", "h-", "h+"):
-            self._pill(screen, bid, "−" if bid.endswith("-") else "+", False)
+            self._pill(screen, bid, "-" if bid.endswith("-") else "+", False)
+        self._pill(screen, "random", "Random", False)
+        self._pill(screen, "menu", "Menu", False)
 
     def _draw_grid(self, screen: pygame.Surface) -> None:
         art = self.art
@@ -585,6 +609,19 @@ class EditorFrame(Frame):
         pygame.draw.rect(screen, ORANGE if on else (90, 74, 62), rect, 1, border_radius=8)
         label = self.art.hud.render(text, True, INK if on else CREAM)
         screen.blit(label, label.get_rect(center=rect.center))
+
+    def _arrow(self, screen: pygame.Surface, name: str, sign: int) -> None:
+        rect = self._rect(name)
+        if rect is None:
+            return
+        pygame.draw.rect(screen, INK, rect, border_radius=8)
+        pygame.draw.rect(screen, (90, 74, 62), rect, 1, border_radius=8)
+        cx, cy = rect.center
+        if sign < 0:
+            points = [(cx + 6, cy - 8), (cx - 7, cy), (cx + 6, cy + 8)]
+        else:
+            points = [(cx - 6, cy - 8), (cx + 7, cy), (cx - 6, cy + 8)]
+        pygame.draw.polygon(screen, CREAM, points)
 
 
 def _dump(level: Level) -> str:

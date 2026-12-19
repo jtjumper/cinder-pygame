@@ -38,9 +38,9 @@ Levels are text files in `cinder_pygame/levels/`, played in filename order. One 
 | `8` | spider |
 | `O` | roaming sun |
 
-From the title screen choose **Edit levels**. Click or drag to paint, right-click to erase, Ctrl+S to save, T to play the map you are looking at. Edits made from a source checkout save back into `cinder_pygame/levels/`. The AppImage saves into `~/.cinder/levels/`. `CINDER_LEVELS` points either place somewhere else.
+From the title screen choose **Edit levels**. Click or drag to paint, right-click to erase, Ctrl+S to save, T to play the map you are looking at. The arrows beside the filename change levels. **Random** rolls a new basement from the old generator (R). **Menu** goes back (Esc does too). Edits made from a source checkout save back into `cinder_pygame/levels/`. The AppImage saves into `~/.cinder/levels/`. `CINDER_LEVELS` points either place somewhere else.
 
-Clearing the last floor ends the run. Add `level-06.txt` and it becomes the next floor.
+There are 30 floors. The first five are hand drawn. The rest were rolled by the old generator. Clearing the last floor ends the run.
 
 ## Rebuild
 
